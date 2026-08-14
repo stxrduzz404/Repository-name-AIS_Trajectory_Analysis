@@ -1,0 +1,74 @@
+# =========================
+# Python
+# =========================
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# =========================
+# Jupyter
+# =========================
+.ipynb_checkpoints/
+
+# =========================
+# IDE / OS
+# =========================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# =========================
+# Secrets / temporary
+# =========================
+.env
+.env.*
+*.log
+*.tmp
+
+# =========================
+# AIS data
+# =========================
+data/raw/*
+!data/raw/.gitkeep
+
+data/interim/*
+!data/interim/.gitkeep
+
+data/processed/*
+!data/processed/.gitkeep
+
+data/external/*
+!data/external/.gitkeep
+
+# data/sample 可以放小型示範資料，所以不忽略
+
+# =========================
+# Models
+# =========================
+models/*
+!models/.gitkeep
+
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.pkl
+*.joblib
+
+# =========================
+# Generated outputs
+# =========================
+outputs/figures/*
+!outputs/figures/.gitkeep
+
+outputs/maps/*
+!outputs/maps/.gitkeep
+
+outputs/tables/*
+!outputs/tables/.gitkeep
+
+outputs/predictions/*
+!outputs/predictions/.gitkeep
