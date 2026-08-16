@@ -4,7 +4,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 from src.data.noaa_loader import load_noaa_vessel
-
+from src.data.validation import validate_ais_data
 
 # --------------------------------------------------
 # Paths
@@ -72,70 +72,59 @@ print(
 
 
 # --------------------------------------------------
-# 4. Data quality check
+# 4. Data quality validation
 # --------------------------------------------------
 
 print()
-print("=== Data Quality Check ===")
+print("=== Data Quality Validation ===")
 
-key_columns = [
-    "mmsi",
-    "timestamp",
-    "lat",
-    "lon",
-    "sog",
-    "cog",
-]
+validation_report = validate_ais_data(df)
 
 print()
 print("Missing values:")
-print(df[key_columns].isna().sum())
-
-
-# Check invalid coordinates
-invalid_lat = (~df["lat"].between(-90, 90)).sum()
-invalid_lon = (~df["lon"].between(-180, 180)).sum()
+for column, count in validation_report["missing_values"].items():
+    print(f"{column}: {count}")
 
 print()
-print("Invalid LAT:", invalid_lat)
-print("Invalid LON:", invalid_lon)
-
-
-# Check duplicates
-exact_duplicates = df.duplicated().sum()
-
-duplicate_timestamps = df.duplicated(
-    subset=["mmsi", "timestamp"]
-).sum()
+print("Invalid LAT:", validation_report["invalid_lat"])
+print("Invalid LON:", validation_report["invalid_lon"])
 
 print()
-print("Exact duplicate rows:", exact_duplicates)
-print("Duplicate timestamps:", duplicate_timestamps)
+print(
+    "Exact duplicate rows:",
+    validation_report["exact_duplicates"],
+)
 
-
-# --------------------------------------------------
-# 5. Check AIS navigation values
-# --------------------------------------------------
-
-print()
-print("=== Navigation Value Check ===")
-
-invalid_sog = (
-    (df["sog"] < 0)
-    | (df["sog"] == 102.3)
-).sum()
-
-invalid_cog = (
-    (df["cog"] < 0)
-    | (df["cog"] >= 360)
-).sum()
-
-print("Invalid / unavailable SOG:", invalid_sog)
-print("Invalid / unavailable COG:", invalid_cog)
+print(
+    "Duplicate timestamps:",
+    validation_report["duplicate_timestamps"],
+)
 
 print()
-print("SOG range:", df["sog"].min(), "to", df["sog"].max())
-print("COG range:", df["cog"].min(), "to", df["cog"].max())
+print(
+    "Invalid / unavailable SOG:",
+    validation_report["invalid_sog"],
+)
+
+print(
+    "Invalid / unavailable COG:",
+    validation_report["invalid_cog"],
+)
+
+print()
+print(
+    "SOG range:",
+    df["sog"].min(),
+    "to",
+    df["sog"].max(),
+)
+
+print(
+    "COG range:",
+    df["cog"].min(),
+    "to",
+    df["cog"].max(),
+)
 
 
 # --------------------------------------------------
