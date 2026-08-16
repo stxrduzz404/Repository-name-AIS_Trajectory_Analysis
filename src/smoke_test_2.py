@@ -1,8 +1,10 @@
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import matplotlib.pyplot as plt
+
+from src.data.noaa_loader import load_noaa_vessel
+
 
 # --------------------------------------------------
 # Paths
@@ -19,75 +21,70 @@ INPUT_FILE = (
     / "NEPTUNE_572912210_raw.csv"
 )
 
+TARGET_MMSI = 572912210
+
 
 # --------------------------------------------------
-# 1. Load extracted AIS data
+# 1. Load and standardize NOAA AIS data
 # --------------------------------------------------
-
-df = pd.read_csv(INPUT_FILE)
 
 print("=== NOAA AIS Smoke Test 2 ===")
 print()
 print(f"Input file: {INPUT_FILE}")
+
+df = load_noaa_vessel(
+    INPUT_FILE,
+    mmsi=TARGET_MMSI,
+)
+
 print(f"Rows loaded: {len(df)}")
 
 
 # --------------------------------------------------
-# 2. Convert BaseDateTime to datetime
-# --------------------------------------------------
-
-df["BaseDateTime"] = pd.to_datetime(
-    df["BaseDateTime"],
-    errors="coerce",
-    utc=True,
-)
-
-print()
-print("Invalid timestamps:", df["BaseDateTime"].isna().sum())
-
-
-# --------------------------------------------------
-# 3. Sort by MMSI and timestamp
+# 2. Sort trajectory
 # --------------------------------------------------
 
 df = df.sort_values(
-    by=["MMSI", "BaseDateTime"]
+    by=["mmsi", "timestamp"]
 ).reset_index(drop=True)
 
 
 # --------------------------------------------------
-# 4. Check result
+# 3. Check timestamp result
 # --------------------------------------------------
 
 print()
+print("Invalid timestamps:", df["timestamp"].isna().sum())
+
+print()
 print("First 5 timestamps:")
-print(df["BaseDateTime"].head())
+print(df["timestamp"].head())
 
 print()
 print("Last 5 timestamps:")
-print(df["BaseDateTime"].tail())
+print(df["timestamp"].tail())
 
 print()
 print(
     "Timestamp sorted:",
-    df["BaseDateTime"].is_monotonic_increasing,
+    df["timestamp"].is_monotonic_increasing,
 )
+
+
 # --------------------------------------------------
-# 5. Data quality check
+# 4. Data quality check
 # --------------------------------------------------
 
 print()
 print("=== Data Quality Check ===")
 
-
-# Check missing values in key trajectory columns
 key_columns = [
-    "MMSI",
-    "BaseDateTime",
-    "LAT",
-    "LON",
-    "SOG",
-    "COG",
+    "mmsi",
+    "timestamp",
+    "lat",
+    "lon",
+    "sog",
+    "cog",
 ]
 
 print()
@@ -96,8 +93,8 @@ print(df[key_columns].isna().sum())
 
 
 # Check invalid coordinates
-invalid_lat = (~df["LAT"].between(-90, 90)).sum()
-invalid_lon = (~df["LON"].between(-180, 180)).sum()
+invalid_lat = (~df["lat"].between(-90, 90)).sum()
+invalid_lon = (~df["lon"].between(-180, 180)).sum()
 
 print()
 print("Invalid LAT:", invalid_lat)
@@ -108,64 +105,45 @@ print("Invalid LON:", invalid_lon)
 exact_duplicates = df.duplicated().sum()
 
 duplicate_timestamps = df.duplicated(
-    subset=["MMSI", "BaseDateTime"]
+    subset=["mmsi", "timestamp"]
 ).sum()
 
 print()
 print("Exact duplicate rows:", exact_duplicates)
 print("Duplicate timestamps:", duplicate_timestamps)
+
+
 # --------------------------------------------------
-# 6. Check AIS navigation values
+# 5. Check AIS navigation values
 # --------------------------------------------------
 
 print()
 print("=== Navigation Value Check ===")
 
 invalid_sog = (
-    (df["SOG"] < 0)
-    | (df["SOG"] == 102.3)
+    (df["sog"] < 0)
+    | (df["sog"] == 102.3)
 ).sum()
 
 invalid_cog = (
-    (df["COG"] < 0)
-    | (df["COG"] >= 360)
+    (df["cog"] < 0)
+    | (df["cog"] >= 360)
 ).sum()
 
 print("Invalid / unavailable SOG:", invalid_sog)
 print("Invalid / unavailable COG:", invalid_cog)
 
 print()
-print("SOG range:", df["SOG"].min(), "to", df["SOG"].max())
-print("COG range:", df["COG"].min(), "to", df["COG"].max())
+print("SOG range:", df["sog"].min(), "to", df["sog"].max())
+print("COG range:", df["cog"].min(), "to", df["cog"].max())
+
+
 # --------------------------------------------------
-# 7. Convert NOAA columns to project standard schema
+# 6. Confirm project standard schema
 # --------------------------------------------------
 
 print()
-print("=== Column Mapping ===")
-
-column_mapping = {
-    "BaseDateTime": "timestamp",
-    "MMSI": "mmsi",
-    "LAT": "lat",
-    "LON": "lon",
-    "SOG": "sog",
-    "COG": "cog",
-    "Heading": "heading",
-    "VesselName": "vessel_name",
-    "IMO": "imo",
-    "CallSign": "call_sign",
-    "VesselType": "vessel_type",
-    "Status": "status",
-    "Length": "length",
-    "Width": "width",
-    "Draft": "draft",
-    "Cargo": "cargo",
-    "TransceiverClass": "transceiver_class",
-}
-
-df = df.rename(columns=column_mapping)
-
+print("=== Project Standard Schema ===")
 print("Mapped columns:")
 print(df.columns.tolist())
 # --------------------------------------------------
