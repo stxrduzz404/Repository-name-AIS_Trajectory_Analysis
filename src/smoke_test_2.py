@@ -2,6 +2,7 @@ from pathlib import Path
 
 from src.data.noaa_loader import load_noaa_vessel
 from src.data.validation import validate_ais_data
+from src.data.cleaning import clean_ais_data
 from src.features.trajectory import add_trajectory_features
 from src.visualization.trajectory_plot import plot_single_vessel_trajectory
 # --------------------------------------------------
@@ -133,6 +134,20 @@ print()
 print("=== Project Standard Schema ===")
 print("Mapped columns:")
 print(df.columns.tolist())
+# --------------------------------------------------
+# 7. Clean AIS data
+# --------------------------------------------------
+
+print()
+print("=== AIS Data Cleaning ===")
+
+df, cleaning_report = clean_ais_data(df)
+
+print()
+print("Cleaning report:")
+
+for key, value in cleaning_report.items():
+    print(f"{key}: {value}")
 # --------------------------------------------------
 # 8. Save cleaned and standardized data
 # --------------------------------------------------
