@@ -832,3 +832,726 @@ def add_multi_vessel_trajectory_features(
     )
 
     return summary
+def build_trajectory_quality_statistics(
+    input_dir: str | Path,
+    output_path: str | Path,
+) -> pd.DataFrame:
+    """
+    Build one-row-per-vessel trajectory quality statistics
+    from the multi-file trajectory feature dataset.
+
+    This function does NOT filter vessels.
+    It only measures trajectory quality for later analysis.
+
+    Parameters
+    ----------
+    input_dir:
+        Directory containing trajectory-feature part-*.parquet files.
+
+    output_path:
+        CSV path for per-vessel trajectory quality statistics.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per MMSI.
+    """
+
+    input_dir = Path(input_dir)
+    output_path = Path(output_path)
+
+    # --------------------------------------------------
+    # 1. Validate input
+    # --------------------------------------------------
+
+    if not input_dir.exists():
+        raise FileNotFoundError(
+            f"Input directory does not exist: {input_dir}"
+        )
+
+    input_files = sorted(
+        input_dir.glob("part-*.parquet")
+    )
+
+    if not input_files:
+        raise FileNotFoundError(
+            f"No part-*.parquet files found in {input_dir}"
+        )
+
+    required_columns = {
+        "mmsi",
+        "timestamp",
+        "sog",
+        "cog",
+        "heading",
+        "transceiver_class",
+        "segment_distance_km",
+        "time_gap_s",
+        "implied_speed_knots",
+    }
+
+    vessel_statistics = []
+
+    seen_mmsi = set()
+
+    total_rows = 0
+
+    print(
+        "=== TRAJECTORY QUALITY STATISTICS ==="
+    )
+    print(
+        f"Input files = {len(input_files):,}"
+    )
+    print(
+        f"Input dir   = {input_dir}"
+    )
+    print()
+
+    # --------------------------------------------------
+    # 2. Process one trajectory partition at a time
+    # --------------------------------------------------
+
+    for file_number, input_file in enumerate(
+        input_files,
+        start=1,
+    ):
+        df = pd.read_parquet(
+            input_file
+        )
+
+        missing_columns = (
+            required_columns
+            - set(df.columns)
+        )
+
+        if missing_columns:
+            raise ValueError(
+                f"{input_file.name} is missing columns: "
+                f"{sorted(missing_columns)}"
+            )
+
+        total_rows += len(df)
+
+        # ----------------------------------------------
+        # MMSI integrity
+        # ----------------------------------------------
+
+        part_mmsi = set(
+            df["mmsi"]
+            .dropna()
+            .astype("int64")
+            .unique()
+            .tolist()
+        )
+
+        overlapping_mmsi = (
+            seen_mmsi
+            & part_mmsi
+        )
+
+        if overlapping_mmsi:
+            sample = sorted(
+                overlapping_mmsi
+            )[:10]
+
+            raise RuntimeError(
+                "At least one MMSI appears in "
+                "multiple trajectory parts. "
+                f"Sample: {sample}"
+            )
+
+        seen_mmsi.update(
+            part_mmsi
+        )
+
+        # ----------------------------------------------
+        # Transceiver class integrity
+        # ----------------------------------------------
+
+        class_counts = (
+            df
+            .groupby("mmsi")[
+                "transceiver_class"
+            ]
+            .nunique(
+                dropna=False
+            )
+        )
+
+        if (
+            class_counts > 1
+        ).any():
+            raise RuntimeError(
+                f"Mixed transceiver class detected "
+                f"in {input_file.name}."
+            )
+
+        # ----------------------------------------------
+        # Identify first point and real segments
+        # ----------------------------------------------
+
+        first_point_mask = (
+            df
+            .groupby(
+                "mmsi",
+                sort=False,
+            )
+            .cumcount()
+            .eq(0)
+        )
+
+        segment_df = df.loc[
+            ~first_point_mask
+        ].copy()
+
+        positive_gap_df = (
+            segment_df.loc[
+                segment_df[
+                    "time_gap_s"
+                ] > 0
+            ]
+        )
+
+        valid_speed_df = (
+            segment_df.loc[
+                segment_df[
+                    "implied_speed_knots"
+                ].notna()
+            ]
+        )
+
+        # ----------------------------------------------
+        # Basic vessel statistics
+        # ----------------------------------------------
+
+        stats = (
+            df
+            .groupby(
+                "mmsi",
+                sort=False,
+            )
+            .agg(
+                point_count=(
+                    "mmsi",
+                    "size",
+                ),
+                first_timestamp=(
+                    "timestamp",
+                    "min",
+                ),
+                last_timestamp=(
+                    "timestamp",
+                    "max",
+                ),
+                transceiver_class=(
+                    "transceiver_class",
+                    "first",
+                ),
+                valid_sog_count=(
+                    "sog",
+                    "count",
+                ),
+                valid_cog_count=(
+                    "cog",
+                    "count",
+                ),
+                valid_heading_count=(
+                    "heading",
+                    "count",
+                ),
+                total_distance_km=(
+                    "segment_distance_km",
+                    "sum",
+                ),
+            )
+        )
+
+        stats[
+            "observation_minutes"
+        ] = (
+            (
+                stats[
+                    "last_timestamp"
+                ]
+                - stats[
+                    "first_timestamp"
+                ]
+            )
+            .dt.total_seconds()
+            / 60.0
+        )
+
+        stats[
+            "segment_count"
+        ] = (
+            stats[
+                "point_count"
+            ]
+            - 1
+        )
+
+        # ----------------------------------------------
+        # Navigation-data availability
+        # ----------------------------------------------
+
+        stats[
+            "valid_sog_ratio"
+        ] = (
+            stats[
+                "valid_sog_count"
+            ]
+            / stats[
+                "point_count"
+            ]
+        )
+
+        stats[
+            "valid_cog_ratio"
+        ] = (
+            stats[
+                "valid_cog_count"
+            ]
+            / stats[
+                "point_count"
+            ]
+        )
+
+        stats[
+            "valid_heading_ratio"
+        ] = (
+            stats[
+                "valid_heading_count"
+            ]
+            / stats[
+                "point_count"
+            ]
+        )
+
+        # ----------------------------------------------
+        # Time-gap statistics
+        # ----------------------------------------------
+
+        positive_gap_stats = (
+            positive_gap_df
+            .groupby("mmsi")[
+                "time_gap_s"
+            ]
+            .agg(
+                positive_gap_count="count",
+                median_time_gap_s="median",
+                p95_time_gap_s=(
+                    lambda x:
+                    x.quantile(0.95)
+                ),
+                max_time_gap_s="max",
+            )
+        )
+
+        stats = stats.join(
+            positive_gap_stats,
+            how="left",
+        )
+
+        zero_gap_count = (
+            segment_df.loc[
+                segment_df[
+                    "time_gap_s"
+                ] == 0
+            ]
+            .groupby("mmsi")
+            .size()
+            .rename(
+                "zero_gap_count"
+            )
+        )
+
+        stats = stats.join(
+            zero_gap_count,
+            how="left",
+        )
+
+        # ----------------------------------------------
+        # Gap threshold counts
+        # Descriptive only — NOT filtering thresholds.
+        # ----------------------------------------------
+
+        gap_thresholds = [
+            30,
+            60,
+            180,
+            300,
+            600,
+        ]
+
+        for threshold in gap_thresholds:
+
+            column_name = (
+                f"gap_gt_{threshold}s_count"
+            )
+
+            counts = (
+                segment_df.loc[
+                    segment_df[
+                        "time_gap_s"
+                    ] > threshold
+                ]
+                .groupby("mmsi")
+                .size()
+                .rename(
+                    column_name
+                )
+            )
+
+            stats = stats.join(
+                counts,
+                how="left",
+            )
+
+        # ----------------------------------------------
+        # Segment-distance statistics
+        # ----------------------------------------------
+
+        distance_stats = (
+            segment_df
+            .groupby("mmsi")[
+                "segment_distance_km"
+            ]
+            .agg(
+                median_segment_distance_km=(
+                    "median"
+                ),
+                p95_segment_distance_km=(
+                    lambda x:
+                    x.quantile(0.95)
+                ),
+                max_segment_distance_km=(
+                    "max"
+                ),
+            )
+        )
+
+        stats = stats.join(
+            distance_stats,
+            how="left",
+        )
+
+        zero_distance_count = (
+            segment_df.loc[
+                segment_df[
+                    "segment_distance_km"
+                ] == 0
+            ]
+            .groupby("mmsi")
+            .size()
+            .rename(
+                "zero_distance_segment_count"
+            )
+        )
+
+        stats = stats.join(
+            zero_distance_count,
+            how="left",
+        )
+
+        # ----------------------------------------------
+        # Implied-speed statistics
+        # ----------------------------------------------
+
+        speed_stats = (
+            valid_speed_df
+            .groupby("mmsi")[
+                "implied_speed_knots"
+            ]
+            .agg(
+                valid_implied_speed_count=(
+                    "count"
+                ),
+                median_implied_speed_knots=(
+                    "median"
+                ),
+                p95_implied_speed_knots=(
+                    lambda x:
+                    x.quantile(0.95)
+                ),
+                p99_implied_speed_knots=(
+                    lambda x:
+                    x.quantile(0.99)
+                ),
+                max_implied_speed_knots=(
+                    "max"
+                ),
+            )
+        )
+
+        stats = stats.join(
+            speed_stats,
+            how="left",
+        )
+
+        # Descriptive speed bins only.
+        speed_thresholds = [
+            30,
+            50,
+            100,
+        ]
+
+        for threshold in speed_thresholds:
+
+            column_name = (
+                f"implied_speed_gt_"
+                f"{threshold}kn_count"
+            )
+
+            counts = (
+                valid_speed_df.loc[
+                    valid_speed_df[
+                        "implied_speed_knots"
+                    ] > threshold
+                ]
+                .groupby("mmsi")
+                .size()
+                .rename(
+                    column_name
+                )
+            )
+
+            stats = stats.join(
+                counts,
+                how="left",
+            )
+
+        # ----------------------------------------------
+        # Fill count columns
+        # ----------------------------------------------
+
+        count_columns = [
+            "positive_gap_count",
+            "zero_gap_count",
+            "gap_gt_30s_count",
+            "gap_gt_60s_count",
+            "gap_gt_180s_count",
+            "gap_gt_300s_count",
+            "gap_gt_600s_count",
+            "zero_distance_segment_count",
+            "valid_implied_speed_count",
+            "implied_speed_gt_30kn_count",
+            "implied_speed_gt_50kn_count",
+            "implied_speed_gt_100kn_count",
+        ]
+
+        for column in count_columns:
+            if column in stats.columns:
+                stats[column] = (
+                    stats[column]
+                    .fillna(0)
+                    .astype("int64")
+                )
+
+        # ----------------------------------------------
+        # Ratios
+        # ----------------------------------------------
+
+        segment_denominator = (
+            stats[
+                "segment_count"
+            ]
+            .replace(
+                0,
+                np.nan,
+            )
+        )
+
+        for threshold in gap_thresholds:
+
+            stats[
+                f"gap_gt_{threshold}s_ratio"
+            ] = (
+                stats[
+                    f"gap_gt_{threshold}s_count"
+                ]
+                / segment_denominator
+            )
+
+        stats[
+            "zero_gap_ratio"
+        ] = (
+            stats[
+                "zero_gap_count"
+            ]
+            / segment_denominator
+        )
+
+        stats[
+            "zero_distance_segment_ratio"
+        ] = (
+            stats[
+                "zero_distance_segment_count"
+            ]
+            / segment_denominator
+        )
+
+        speed_denominator = (
+            stats[
+                "valid_implied_speed_count"
+            ]
+            .replace(
+                0,
+                np.nan,
+            )
+        )
+
+        for threshold in speed_thresholds:
+
+            stats[
+                f"implied_speed_gt_"
+                f"{threshold}kn_ratio"
+            ] = (
+                stats[
+                    f"implied_speed_gt_"
+                    f"{threshold}kn_count"
+                ]
+                / speed_denominator
+            )
+
+        # ----------------------------------------------
+        # Restore MMSI as normal column
+        # ----------------------------------------------
+
+        stats = (
+            stats
+            .reset_index()
+        )
+
+        vessel_statistics.append(
+            stats
+        )
+
+        print(
+            f"Part "
+            f"{file_number:02d}/"
+            f"{len(input_files):02d} | "
+            f"{input_file.name} | "
+            f"rows = {len(df):,} | "
+            f"MMSI = {len(stats):,}"
+        )
+
+        del df
+        del segment_df
+        del positive_gap_df
+        del valid_speed_df
+        del stats
+
+    # --------------------------------------------------
+    # 3. Combine vessel statistics
+    # --------------------------------------------------
+
+    result = pd.concat(
+        vessel_statistics,
+        ignore_index=True,
+    )
+
+    result = (
+        result
+        .sort_values(
+            by="mmsi"
+        )
+        .reset_index(
+            drop=True
+        )
+    )
+
+    # --------------------------------------------------
+    # 4. Final integrity checks
+    # --------------------------------------------------
+
+    if result[
+        "mmsi"
+    ].duplicated().any():
+        raise RuntimeError(
+            "Duplicate MMSI detected in "
+            "trajectory quality table."
+        )
+
+    if len(result) != len(
+        seen_mmsi
+    ):
+        raise RuntimeError(
+            "Trajectory quality table MMSI "
+            "count does not match input dataset."
+        )
+
+    point_count_total = int(
+        result[
+            "point_count"
+        ].sum()
+    )
+
+    if point_count_total != total_rows:
+        raise RuntimeError(
+            "Trajectory quality point counts "
+            "do not match input row count."
+        )
+
+    # --------------------------------------------------
+    # 5. Save CSV
+    # --------------------------------------------------
+
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    result.to_csv(
+        output_path,
+        index=False,
+    )
+
+    # --------------------------------------------------
+    # 6. Final report
+    # --------------------------------------------------
+
+    class_a_count = int(
+        (
+            result[
+                "transceiver_class"
+            ]
+            == "A"
+        ).sum()
+    )
+
+    class_b_count = int(
+        (
+            result[
+                "transceiver_class"
+            ]
+            == "B"
+        ).sum()
+    )
+
+    print()
+    print(
+        "=== TRAJECTORY QUALITY STATISTICS COMPLETE ==="
+    )
+    print(
+        f"Input rows       = {total_rows:,}"
+    )
+    print(
+        f"Output vessels   = {len(result):,}"
+    )
+    print(
+        f"Class A vessels  = {class_a_count:,}"
+    )
+    print(
+        f"Class B vessels  = {class_b_count:,}"
+    )
+    print(
+        f"Point count sum  = {point_count_total:,}"
+    )
+    print(
+        f"Columns          = {len(result.columns):,}"
+    )
+    print(
+        f"Output           = {output_path}"
+    )
+
+    return result
