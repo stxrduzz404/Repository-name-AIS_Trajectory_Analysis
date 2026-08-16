@@ -1,11 +1,10 @@
 from pathlib import Path
 
-import numpy as np
 import matplotlib.pyplot as plt
 
 from src.data.noaa_loader import load_noaa_vessel
 from src.data.validation import validate_ais_data
-
+from src.features.trajectory import add_trajectory_features
 # --------------------------------------------------
 # Paths
 # --------------------------------------------------
@@ -159,56 +158,16 @@ print()
 print(f"Processed file saved to: {OUTPUT_FILE}")
 print(f"Processed rows: {len(df)}")
 # --------------------------------------------------
-# 9. Calculate trajectory segment distances
+# 9. Add trajectory features
 # --------------------------------------------------
 
 print()
-print("=== Trajectory Distance Calculation ===")
+print("=== Trajectory Feature Calculation ===")
 
-EARTH_RADIUS_KM = 6371.0088
-
-# Previous AIS point
-lat1 = np.radians(df["lat"].shift(1))
-lon1 = np.radians(df["lon"].shift(1))
-
-# Current AIS point
-lat2 = np.radians(df["lat"])
-lon2 = np.radians(df["lon"])
-
-# Difference between two consecutive points
-dlat = lat2 - lat1
-dlon = lon2 - lon1
-
-# Haversine formula
-a = (
-    np.sin(dlat / 2) ** 2
-    + np.cos(lat1)
-    * np.cos(lat2)
-    * np.sin(dlon / 2) ** 2
-)
-
-c = 2 * np.arctan2(
-    np.sqrt(a),
-    np.sqrt(1 - a),
-)
-
-df["segment_distance_km"] = EARTH_RADIUS_KM * c
-
-# The first point has no previous point
-df.loc[df.index[0], "segment_distance_km"] = 0.0
+df = add_trajectory_features(df)
 
 
-# Time difference between consecutive AIS points
-df["time_gap_s"] = (
-    df["timestamp"]
-    .diff()
-    .dt.total_seconds()
-)
-
-df.loc[df.index[0], "time_gap_s"] = 0.0
-
-
-# Basic distance statistics
+# Basic trajectory statistics
 total_distance_km = df["segment_distance_km"].sum()
 max_segment_km = df["segment_distance_km"].max()
 median_segment_km = df["segment_distance_km"].median()
@@ -233,23 +192,48 @@ print(
     .head(10)
     .to_string(index=False)
 )
+
+
 # --------------------------------------------------
-# 10. Check trajectory for unrealistic jumps
+# 10. Check trajectory speed
 # --------------------------------------------------
 
 print()
 print("=== Trajectory Speed Check ===")
 
-# Convert segment distance / time into km/h
-df["implied_speed_kmh"] = np.where(
-    df["time_gap_s"] > 0,
-    df["segment_distance_km"] / (df["time_gap_s"] / 3600),
-    np.nan,
+print(
+    "Maximum time gap:",
+    df["time_gap_s"].max(),
+    "seconds",
 )
 
-# Convert km/h to knots
-df["implied_speed_knots"] = (
-    df["implied_speed_kmh"] / 1.852
+print(
+    "Maximum implied speed:",
+    round(df["implied_speed_knots"].max(), 2),
+    "knots",
+)
+
+print()
+print("Top 10 fastest trajectory segments:")
+
+print(
+    df[
+        [
+            "timestamp",
+            "lat",
+            "lon",
+            "sog",
+            "time_gap_s",
+            "segment_distance_km",
+            "implied_speed_knots",
+        ]
+    ]
+    .sort_values(
+        "implied_speed_knots",
+        ascending=False,
+    )
+    .head(10)
+    .to_string(index=False)
 )
 
 print(
