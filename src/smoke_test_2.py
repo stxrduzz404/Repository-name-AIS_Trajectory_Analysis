@@ -1,10 +1,9 @@
 from pathlib import Path
 
-import matplotlib.pyplot as plt
-
 from src.data.noaa_loader import load_noaa_vessel
 from src.data.validation import validate_ais_data
 from src.features.trajectory import add_trajectory_features
+from src.visualization.trajectory_plot import plot_single_vessel_trajectory
 # --------------------------------------------------
 # Paths
 # --------------------------------------------------
@@ -309,65 +308,13 @@ FIGURE_FILE = (
     / "NEPTUNE_572912210_trajectory.png"
 )
 
-FIGURE_FILE.parent.mkdir(
-    parents=True,
-    exist_ok=True,
-)
-
-fig, ax = plt.subplots(
-    figsize=(10, 7)
-)
-
-# Draw trajectory
-ax.plot(
-    df["lon"],
-    df["lat"],
-    linewidth=1.5,
-    label="Trajectory",
-)
-
-# Start point
-ax.scatter(
-    df.iloc[0]["lon"],
-    df.iloc[0]["lat"],
-    s=80,
-    marker="o",
-    label="Start",
-    zorder=3,
-)
-
-# End point
-ax.scatter(
-    df.iloc[-1]["lon"],
-    df.iloc[-1]["lat"],
-    s=80,
-    marker="X",
-    label="End",
-    zorder=3,
-)
-
-ax.set_title(
-    "NEPTUNE (MMSI 572912210)\n"
-    "AIS Trajectory - 2018-01-01"
-)
-
-ax.set_xlabel("Longitude")
-ax.set_ylabel("Latitude")
-
-ax.grid(True)
-ax.legend()
-
-fig.tight_layout()
-
-fig.savefig(
+saved_figure = plot_single_vessel_trajectory(
+    df,
     FIGURE_FILE,
-    dpi=200,
 )
 
-plt.close(fig)
-
-print(f"Trajectory figure saved to:")
-print(FIGURE_FILE)
+print("Trajectory figure saved to:")
+print(saved_figure)
 print()
 print("=== NOAA AIS SMOKE TEST 2 PASSED ===")
 print(f"Vessel: NEPTUNE")
