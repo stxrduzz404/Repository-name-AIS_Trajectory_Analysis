@@ -2685,3 +2685,613 @@ def build_model_eligible_segment_dataset_v1(
             output_mmsi
         ),
     }
+def build_segment_model_features_v1(
+    input_dir: str | Path,
+    output_path: str | Path,
+) -> pd.DataFrame:
+    """
+    Build one-row-per-segment model features for anomaly detection.
+
+    The output contains behavioral and trajectory features only.
+    Raw absolute latitude / longitude are not used as model features,
+    to reduce the chance that geographic location alone dominates
+    anomaly detection.
+    """
+
+    input_dir = Path(input_dir)
+    output_path = Path(output_path)
+
+    if not input_dir.exists():
+        raise FileNotFoundError(
+            f"Input directory does not exist: {input_dir}"
+        )
+
+    input_files = sorted(
+        input_dir.glob("part-*.parquet")
+    )
+
+    if not input_files:
+        raise FileNotFoundError(
+            f"No part-*.parquet files found in {input_dir}"
+        )
+
+    required_columns = {
+        "segment_id",
+        "mmsi",
+        "transceiver_class",
+        "timestamp",
+        "lat",
+        "lon",
+        "sog",
+        "cog",
+        "segment_distance_km",
+        "time_gap_s",
+        "implied_speed_knots",
+        "segment_start_flag",
+    }
+
+    all_features = []
+
+    total_rows = 0
+    total_segments = 0
+
+    print(
+        "=== SEGMENT MODEL FEATURES V1 ==="
+    )
+
+    print(
+        f"Input files = {len(input_files):,}"
+    )
+
+    print()
+
+    for file_number, input_file in enumerate(
+        input_files,
+        start=1,
+    ):
+        df = pd.read_parquet(
+            input_file
+        )
+
+        missing_columns = (
+            required_columns
+            - set(df.columns)
+        )
+
+        if missing_columns:
+            raise ValueError(
+                f"{input_file.name} missing columns: "
+                f"{sorted(missing_columns)}"
+            )
+
+        total_rows += len(df)
+
+        df = (
+            df
+            .sort_values(
+                [
+                    "segment_id",
+                    "timestamp",
+                ]
+            )
+            .reset_index(drop=True)
+        )
+
+        # --------------------------------------------------
+        # 1. Previous COG inside the same segment
+        # --------------------------------------------------
+
+        grouped = df.groupby(
+            "segment_id",
+            sort=False,
+        )
+
+        previous_cog = (
+            grouped["cog"]
+            .shift(1)
+        )
+
+        valid_course_pair = (
+            df["cog"].notna()
+            & previous_cog.notna()
+        )
+
+        course_difference = (
+            (
+                df["cog"]
+                - previous_cog
+                + 180.0
+            )
+            % 360.0
+            - 180.0
+        ).abs()
+
+        df[
+            "_course_change_deg"
+        ] = np.where(
+            valid_course_pair,
+            course_difference,
+            np.nan,
+        )
+
+        # --------------------------------------------------
+        # 2. Exclude segment-start rows from step metrics
+        # --------------------------------------------------
+
+        step_df = df.loc[
+            ~df["segment_start_flag"]
+        ].copy()
+
+        # --------------------------------------------------
+        # 3. Basic segment features
+        # --------------------------------------------------
+
+        stats = (
+            df
+            .groupby(
+                "segment_id",
+                sort=False,
+            )
+            .agg(
+                mmsi=(
+                    "mmsi",
+                    "first",
+                ),
+                transceiver_class=(
+                    "transceiver_class",
+                    "first",
+                ),
+                segment_point_count=(
+                    "segment_id",
+                    "size",
+                ),
+                start_timestamp=(
+                    "timestamp",
+                    "min",
+                ),
+                end_timestamp=(
+                    "timestamp",
+                    "max",
+                ),
+                total_distance_km=(
+                    "segment_distance_km",
+                    "sum",
+                ),
+                median_sog_knots=(
+                    "sog",
+                    "median",
+                ),
+                p95_sog_knots=(
+                    "sog",
+                    lambda x:
+                    x.quantile(0.95),
+                ),
+                max_sog_knots=(
+                    "sog",
+                    "max",
+                ),
+                valid_sog_count=(
+                    "sog",
+                    "count",
+                ),
+                valid_cog_count=(
+                    "cog",
+                    "count",
+                ),
+                median_course_change_deg=(
+                    "_course_change_deg",
+                    "median",
+                ),
+                p95_course_change_deg=(
+                    "_course_change_deg",
+                    lambda x:
+                    x.quantile(0.95),
+                ),
+            )
+        )
+
+        stats[
+            "segment_duration_minutes"
+        ] = (
+            (
+                stats[
+                    "end_timestamp"
+                ]
+                - stats[
+                    "start_timestamp"
+                ]
+            )
+            .dt.total_seconds()
+            / 60.0
+        )
+
+        stats[
+            "valid_sog_ratio"
+        ] = (
+            stats[
+                "valid_sog_count"
+            ]
+            / stats[
+                "segment_point_count"
+            ]
+        )
+
+        stats[
+            "valid_cog_ratio"
+        ] = (
+            stats[
+                "valid_cog_count"
+            ]
+            / stats[
+                "segment_point_count"
+            ]
+        )
+
+        # --------------------------------------------------
+        # 4. Step-level trajectory statistics
+        # --------------------------------------------------
+
+        step_stats = (
+            step_df
+            .groupby(
+                "segment_id",
+                sort=False,
+            )
+            .agg(
+                median_time_gap_s=(
+                    "time_gap_s",
+                    "median",
+                ),
+                p95_time_gap_s=(
+                    "time_gap_s",
+                    lambda x:
+                    x.quantile(0.95),
+                ),
+                max_time_gap_s=(
+                    "time_gap_s",
+                    "max",
+                ),
+                median_segment_distance_km=(
+                    "segment_distance_km",
+                    "median",
+                ),
+                p95_segment_distance_km=(
+                    "segment_distance_km",
+                    lambda x:
+                    x.quantile(0.95),
+                ),
+                max_segment_distance_km=(
+                    "segment_distance_km",
+                    "max",
+                ),
+                median_implied_speed_knots=(
+                    "implied_speed_knots",
+                    "median",
+                ),
+                p95_implied_speed_knots=(
+                    "implied_speed_knots",
+                    lambda x:
+                    x.quantile(0.95),
+                ),
+                p99_implied_speed_knots=(
+                    "implied_speed_knots",
+                    lambda x:
+                    x.quantile(0.99),
+                ),
+                max_implied_speed_knots=(
+                    "implied_speed_knots",
+                    "max",
+                ),
+            )
+        )
+
+        stats = stats.join(
+            step_stats,
+            how="left",
+        )
+
+        # --------------------------------------------------
+        # 5. Stationary ratio
+        # --------------------------------------------------
+
+        zero_distance = (
+            step_df.loc[
+                step_df[
+                    "segment_distance_km"
+                ]
+                == 0
+            ]
+            .groupby(
+                "segment_id"
+            )
+            .size()
+            .rename(
+                "zero_distance_count"
+            )
+        )
+
+        stats = stats.join(
+            zero_distance,
+            how="left",
+        )
+
+        stats[
+            "zero_distance_count"
+        ] = (
+            stats[
+                "zero_distance_count"
+            ]
+            .fillna(0)
+            .astype("int64")
+        )
+
+        step_count = (
+            stats[
+                "segment_point_count"
+            ]
+            - 1
+        )
+
+        stats[
+            "zero_distance_ratio"
+        ] = (
+            stats[
+                "zero_distance_count"
+            ]
+            / step_count
+            .replace(
+                0,
+                np.nan,
+            )
+        )
+
+        # --------------------------------------------------
+        # 6. Start/end displacement
+        # --------------------------------------------------
+
+        endpoints = (
+            df
+            .groupby(
+                "segment_id",
+                sort=False,
+            )
+            .agg(
+                start_lat=(
+                    "lat",
+                    "first",
+                ),
+                start_lon=(
+                    "lon",
+                    "first",
+                ),
+                end_lat=(
+                    "lat",
+                    "last",
+                ),
+                end_lon=(
+                    "lon",
+                    "last",
+                ),
+            )
+        )
+
+        lat1 = np.deg2rad(
+            endpoints["start_lat"]
+        )
+
+        lon1 = np.deg2rad(
+            endpoints["start_lon"]
+        )
+
+        lat2 = np.deg2rad(
+            endpoints["end_lat"]
+        )
+
+        lon2 = np.deg2rad(
+            endpoints["end_lon"]
+        )
+
+        dlat = lat2 - lat1
+        dlon = lon2 - lon1
+
+        haversine_a = (
+            np.sin(
+                dlat / 2.0
+            ) ** 2
+            + np.cos(lat1)
+            * np.cos(lat2)
+            * np.sin(
+                dlon / 2.0
+            ) ** 2
+        )
+
+        haversine_a = np.clip(
+            haversine_a,
+            0.0,
+            1.0,
+        )
+
+        haversine_c = (
+            2.0
+            * np.arctan2(
+                np.sqrt(
+                    haversine_a
+                ),
+                np.sqrt(
+                    1.0
+                    - haversine_a
+                ),
+            )
+        )
+
+        stats[
+            "displacement_km"
+        ] = (
+            EARTH_RADIUS_KM
+            * haversine_c
+        )
+
+        stats[
+            "straightness_ratio"
+        ] = np.where(
+            stats[
+                "total_distance_km"
+            ]
+            > 0,
+            (
+                stats[
+                    "displacement_km"
+                ]
+                / stats[
+                    "total_distance_km"
+                ]
+            ),
+            0.0,
+        )
+
+        stats = (
+            stats
+            .reset_index()
+        )
+
+        all_features.append(
+            stats
+        )
+
+        total_segments += len(
+            stats
+        )
+
+        print(
+            f"Part "
+            f"{file_number:02d}/"
+            f"{len(input_files):02d} | "
+            f"rows = {len(df):,} | "
+            f"segments = {len(stats):,}"
+        )
+
+        del df
+        del step_df
+        del stats
+
+    # --------------------------------------------------
+    # 7. Combine feature table
+    # --------------------------------------------------
+
+    result = pd.concat(
+        all_features,
+        ignore_index=True,
+    )
+
+    result = (
+        result
+        .sort_values(
+            "segment_id"
+        )
+        .reset_index(drop=True)
+    )
+
+    # --------------------------------------------------
+    # 8. Integrity
+    # --------------------------------------------------
+
+    if result[
+        "segment_id"
+    ].duplicated().any():
+        raise RuntimeError(
+            "Duplicate segment_id detected."
+        )
+
+    if len(result) != total_segments:
+        raise RuntimeError(
+            "Segment accounting failed."
+        )
+
+    point_count_sum = int(
+        result[
+            "segment_point_count"
+        ].sum()
+    )
+
+    if point_count_sum != total_rows:
+        raise RuntimeError(
+            "Point accounting failed."
+        )
+
+    numeric_columns = (
+        result
+        .select_dtypes(
+            include=[
+                "number",
+            ]
+        )
+        .columns
+    )
+
+    infinite_values = int(
+        np.isinf(
+            result[
+                numeric_columns
+            ].to_numpy(
+                dtype=float
+            )
+        ).sum()
+    )
+
+    if infinite_values:
+        raise RuntimeError(
+            f"Infinite model feature values "
+            f"detected: {infinite_values}"
+        )
+
+    # --------------------------------------------------
+    # 9. Save
+    # --------------------------------------------------
+
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    result.to_csv(
+        output_path,
+        index=False,
+    )
+
+    print()
+
+    print(
+        "=== SEGMENT MODEL FEATURES V1 COMPLETE ==="
+    )
+
+    print(
+        f"Input rows          = "
+        f"{total_rows:,}"
+    )
+
+    print(
+        f"Output segments     = "
+        f"{len(result):,}"
+    )
+
+    print(
+        f"Point count sum     = "
+        f"{point_count_sum:,}"
+    )
+
+    print(
+        f"Feature columns     = "
+        f"{len(result.columns):,}"
+    )
+
+    print(
+        f"Infinite values     = "
+        f"{infinite_values:,}"
+    )
+
+    print(
+        f"Output              = "
+        f"{output_path}"
+    )
+
+    return result
