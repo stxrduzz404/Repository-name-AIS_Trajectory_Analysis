@@ -1555,3 +1555,711 @@ def build_trajectory_quality_statistics(
     )
 
     return result
+def segment_research_trajectories_v1(
+    input_dir: str | Path,
+    output_dir: str | Path,
+    segment_statistics_path: str | Path,
+    class_a_gap_s: float = 600.0,
+    class_b_gap_s: float = 1800.0,
+) -> dict:
+    """
+    Split research vessel trajectories into continuous segments.
+
+    Segmentation v1:
+    - Class A: start a new segment when time_gap_s > 600 s
+    - Class B: start a new segment when time_gap_s > 1800 s
+
+    No vessel or AIS point is removed in this stage.
+
+    The first point of every new segment has its cross-segment
+    trajectory features reset:
+    - segment_distance_km = 0
+    - time_gap_s = 0
+    - implied_speed_kmh = NaN
+    - implied_speed_knots = NaN
+
+    The original long gap that caused a split is retained in
+    gap_before_segment_s.
+    """
+
+    input_dir = Path(input_dir)
+    output_dir = Path(output_dir)
+    segment_statistics_path = Path(
+        segment_statistics_path
+    )
+
+    # --------------------------------------------------
+    # 1. Validate input
+    # --------------------------------------------------
+
+    if not input_dir.exists():
+        raise FileNotFoundError(
+            f"Input directory does not exist: "
+            f"{input_dir}"
+        )
+
+    input_files = sorted(
+        input_dir.glob("part-*.parquet")
+    )
+
+    if not input_files:
+        raise FileNotFoundError(
+            f"No part-*.parquet files found in "
+            f"{input_dir}"
+        )
+
+    output_dir.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    existing_files = list(
+        output_dir.glob("part-*.parquet")
+    )
+
+    if existing_files:
+        raise FileExistsError(
+            f"Output directory already contains "
+            f"{len(existing_files)} Parquet files."
+        )
+
+    required_columns = {
+        "mmsi",
+        "timestamp",
+        "transceiver_class",
+        "segment_distance_km",
+        "time_gap_s",
+        "implied_speed_kmh",
+        "implied_speed_knots",
+    }
+
+    total_input_rows = 0
+    total_output_rows = 0
+
+    total_long_gap_splits = 0
+    class_a_splits = 0
+    class_b_splits = 0
+
+    input_mmsi = set()
+    output_mmsi = set()
+
+    segment_statistics = []
+
+    print(
+        "=== TRAJECTORY SEGMENTATION V1 ==="
+    )
+
+    print(
+        f"Input files       = "
+        f"{len(input_files):,}"
+    )
+
+    print(
+        f"Class A gap       = "
+        f"{class_a_gap_s:.0f} s"
+    )
+
+    print(
+        f"Class B gap       = "
+        f"{class_b_gap_s:.0f} s"
+    )
+
+    print()
+
+    # --------------------------------------------------
+    # 2. Process each MMSI partition
+    # --------------------------------------------------
+
+    for file_number, input_file in enumerate(
+        input_files,
+        start=1,
+    ):
+        df = pd.read_parquet(
+            input_file
+        )
+
+        missing_columns = (
+            required_columns
+            - set(df.columns)
+        )
+
+        if missing_columns:
+            raise ValueError(
+                f"{input_file.name} is missing: "
+                f"{sorted(missing_columns)}"
+            )
+
+        total_input_rows += len(df)
+
+        # Ensure chronological order.
+        df = (
+            df
+            .sort_values(
+                ["mmsi", "timestamp"]
+            )
+            .reset_index(drop=True)
+        )
+
+        part_mmsi = set(
+            df["mmsi"]
+            .dropna()
+            .astype("int64")
+            .unique()
+            .tolist()
+        )
+
+        input_mmsi.update(
+            part_mmsi
+        )
+
+        # --------------------------------------------------
+        # 3. Determine class-specific gap threshold
+        # --------------------------------------------------
+
+        class_a_mask = (
+            df["transceiver_class"]
+            .eq("A")
+        )
+
+        class_b_mask = (
+            df["transceiver_class"]
+            .eq("B")
+        )
+
+        unknown_class_mask = ~(
+            class_a_mask
+            | class_b_mask
+        )
+
+        if unknown_class_mask.any():
+            raise RuntimeError(
+                f"Unexpected transceiver class "
+                f"in {input_file.name}."
+            )
+
+        gap_threshold = np.where(
+            class_a_mask,
+            class_a_gap_s,
+            class_b_gap_s,
+        )
+
+        # --------------------------------------------------
+        # 4. Detect first points and long-gap boundaries
+        # --------------------------------------------------
+
+        first_vessel_point = (
+            df
+            .groupby(
+                "mmsi",
+                sort=False,
+            )
+            .cumcount()
+            .eq(0)
+        )
+
+        long_gap_split = (
+            ~first_vessel_point
+            & (
+                df["time_gap_s"]
+                > gap_threshold
+            )
+        )
+
+        part_a_splits = int(
+            (
+                long_gap_split
+                & class_a_mask
+            ).sum()
+        )
+
+        part_b_splits = int(
+            (
+                long_gap_split
+                & class_b_mask
+            ).sum()
+        )
+
+        class_a_splits += (
+            part_a_splits
+        )
+
+        class_b_splits += (
+            part_b_splits
+        )
+
+        total_long_gap_splits += int(
+            long_gap_split.sum()
+        )
+
+        # Every vessel first point + every long gap
+        # starts a new trajectory segment.
+        segment_start_flag = (
+            first_vessel_point
+            | long_gap_split
+        )
+
+        # --------------------------------------------------
+        # 5. Preserve the gap that caused segmentation
+        # --------------------------------------------------
+
+        df[
+            "gap_before_segment_s"
+        ] = np.where(
+            long_gap_split,
+            df["time_gap_s"],
+            0.0,
+        )
+
+        df[
+            "segment_start_flag"
+        ] = segment_start_flag
+
+        # --------------------------------------------------
+        # 6. Assign segment number within each MMSI
+        # --------------------------------------------------
+
+        df[
+            "segment_index"
+        ] = (
+            segment_start_flag
+            .groupby(
+                df["mmsi"]
+            )
+            .cumsum()
+            .astype("int64")
+        )
+
+        df[
+            "segment_id"
+        ] = (
+            df["mmsi"]
+            .astype("int64")
+            .astype(str)
+            + "_"
+            + df["segment_index"]
+            .astype(str)
+            .str.zfill(4)
+        )
+
+        # --------------------------------------------------
+        # 7. Reset cross-segment trajectory features
+        # --------------------------------------------------
+
+        df.loc[
+            segment_start_flag,
+            "segment_distance_km",
+        ] = 0.0
+
+        df.loc[
+            segment_start_flag,
+            "time_gap_s",
+        ] = 0.0
+
+        df.loc[
+            segment_start_flag,
+            "implied_speed_kmh",
+        ] = np.nan
+
+        df.loc[
+            segment_start_flag,
+            "implied_speed_knots",
+        ] = np.nan
+
+        # --------------------------------------------------
+        # 8. Verify no long gaps remain inside segments
+        # --------------------------------------------------
+
+        remaining_bad_gap = (
+            (
+                class_a_mask
+                & (
+                    df["time_gap_s"]
+                    > class_a_gap_s
+                )
+            )
+            |
+            (
+                class_b_mask
+                & (
+                    df["time_gap_s"]
+                    > class_b_gap_s
+                )
+            )
+        )
+
+        if remaining_bad_gap.any():
+            raise RuntimeError(
+                f"Long gap remains inside a segment "
+                f"in {input_file.name}."
+            )
+
+        # --------------------------------------------------
+        # 9. Build per-segment statistics
+        # --------------------------------------------------
+
+        stats = (
+            df
+            .groupby(
+                [
+                    "mmsi",
+                    "segment_index",
+                    "segment_id",
+                ],
+                sort=False,
+            )
+            .agg(
+                transceiver_class=(
+                    "transceiver_class",
+                    "first",
+                ),
+                segment_point_count=(
+                    "mmsi",
+                    "size",
+                ),
+                segment_start_timestamp=(
+                    "timestamp",
+                    "min",
+                ),
+                segment_end_timestamp=(
+                    "timestamp",
+                    "max",
+                ),
+                total_distance_km=(
+                    "segment_distance_km",
+                    "sum",
+                ),
+                median_time_gap_s=(
+                    "time_gap_s",
+                    "median",
+                ),
+                max_time_gap_s=(
+                    "time_gap_s",
+                    "max",
+                ),
+                gap_before_segment_s=(
+                    "gap_before_segment_s",
+                    "first",
+                ),
+            )
+            .reset_index()
+        )
+
+        stats[
+            "segment_duration_s"
+        ] = (
+            stats[
+                "segment_end_timestamp"
+            ]
+            - stats[
+                "segment_start_timestamp"
+            ]
+        ).dt.total_seconds()
+
+        stats[
+            "segment_duration_minutes"
+        ] = (
+            stats[
+                "segment_duration_s"
+            ]
+            / 60.0
+        )
+
+        segment_statistics.append(
+            stats
+        )
+
+        # --------------------------------------------------
+        # 10. Save segmented trajectory part
+        # --------------------------------------------------
+
+        output_path = (
+            output_dir
+            / input_file.name
+        )
+
+        df.to_parquet(
+            output_path,
+            index=False,
+            engine="pyarrow",
+            compression="snappy",
+        )
+
+        total_output_rows += len(df)
+
+        output_mmsi.update(
+            df["mmsi"]
+            .dropna()
+            .astype("int64")
+            .unique()
+            .tolist()
+        )
+
+        print(
+            f"Part "
+            f"{file_number:02d}/"
+            f"{len(input_files):02d} | "
+            f"rows = {len(df):,} | "
+            f"MMSI = {len(part_mmsi):,} | "
+            f"splits = "
+            f"{int(long_gap_split.sum()):,} | "
+            f"segments = {len(stats):,}"
+        )
+
+        del df
+        del stats
+
+    # --------------------------------------------------
+    # 11. Combine segment statistics
+    # --------------------------------------------------
+
+    segment_stats = pd.concat(
+        segment_statistics,
+        ignore_index=True,
+    )
+
+    segment_count = len(
+        segment_stats
+    )
+
+    expected_segment_count = (
+        len(input_mmsi)
+        + total_long_gap_splits
+    )
+
+    point_count_sum = int(
+        segment_stats[
+            "segment_point_count"
+        ].sum()
+    )
+
+    # --------------------------------------------------
+    # 12. Integrity checks
+    # --------------------------------------------------
+
+    if total_input_rows != total_output_rows:
+        raise RuntimeError(
+            "Segmentation changed row count."
+        )
+
+    if input_mmsi != output_mmsi:
+        raise RuntimeError(
+            "Segmentation changed MMSI set."
+        )
+
+    if (
+        segment_count
+        != expected_segment_count
+    ):
+        raise RuntimeError(
+            "Segment-count accounting failed."
+        )
+
+    if (
+        point_count_sum
+        != total_output_rows
+    ):
+        raise RuntimeError(
+            "Segment point-count accounting failed."
+        )
+
+    if segment_stats[
+        "segment_id"
+    ].duplicated().any():
+        raise RuntimeError(
+            "Duplicate segment_id detected."
+        )
+
+    # --------------------------------------------------
+    # 13. Save segment statistics
+    # --------------------------------------------------
+
+    segment_statistics_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    segment_stats.to_csv(
+        segment_statistics_path,
+        index=False,
+    )
+
+    # --------------------------------------------------
+    # 14. Parquet integrity
+    # --------------------------------------------------
+
+    output_files = sorted(
+        output_dir.glob(
+            "part-*.parquet"
+        )
+    )
+
+    parquet_files = [
+        pq.ParquetFile(file)
+        for file in output_files
+    ]
+
+    metadata_rows = sum(
+        file.metadata.num_rows
+        for file in parquet_files
+    )
+
+    schemas = [
+        file.schema_arrow
+        for file in parquet_files
+    ]
+
+    schema_consistent = all(
+        schema == schemas[0]
+        for schema in schemas
+    )
+
+    metadata_consistent = (
+        metadata_rows
+        == total_output_rows
+    )
+
+    if not schema_consistent:
+        raise RuntimeError(
+            "Segmented Parquet schema "
+            "is inconsistent."
+        )
+
+    if not metadata_consistent:
+        raise RuntimeError(
+            "Segmented Parquet metadata "
+            "row count is inconsistent."
+        )
+
+    # --------------------------------------------------
+    # 15. Save summary
+    # --------------------------------------------------
+
+    summary = {
+        "input_rows": total_input_rows,
+        "output_rows": total_output_rows,
+        "input_mmsi": len(input_mmsi),
+        "output_mmsi": len(output_mmsi),
+        "class_a_gap_threshold_s": (
+            class_a_gap_s
+        ),
+        "class_b_gap_threshold_s": (
+            class_b_gap_s
+        ),
+        "class_a_long_gap_splits": (
+            class_a_splits
+        ),
+        "class_b_long_gap_splits": (
+            class_b_splits
+        ),
+        "total_long_gap_splits": (
+            total_long_gap_splits
+        ),
+        "segments": segment_count,
+        "segment_point_count_sum": (
+            point_count_sum
+        ),
+        "schema_consistent": (
+            schema_consistent
+        ),
+        "metadata_consistent": (
+            metadata_consistent
+        ),
+    }
+
+    summary_path = (
+        output_dir
+        / "segmentation_summary.json"
+    )
+
+    with summary_path.open(
+        "w",
+        encoding="utf-8",
+    ) as file:
+        json.dump(
+            summary,
+            file,
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    # --------------------------------------------------
+    # 16. Report
+    # --------------------------------------------------
+
+    print()
+
+    print(
+        "=== TRAJECTORY SEGMENTATION V1 COMPLETE ==="
+    )
+
+    print(
+        f"Input rows               = "
+        f"{total_input_rows:,}"
+    )
+
+    print(
+        f"Output rows              = "
+        f"{total_output_rows:,}"
+    )
+
+    print(
+        f"Input MMSI               = "
+        f"{len(input_mmsi):,}"
+    )
+
+    print(
+        f"Output MMSI              = "
+        f"{len(output_mmsi):,}"
+    )
+
+    print(
+        f"Class A long-gap splits  = "
+        f"{class_a_splits:,}"
+    )
+
+    print(
+        f"Class B long-gap splits  = "
+        f"{class_b_splits:,}"
+    )
+
+    print(
+        f"Total long-gap splits    = "
+        f"{total_long_gap_splits:,}"
+    )
+
+    print(
+        f"Trajectory segments      = "
+        f"{segment_count:,}"
+    )
+
+    print(
+        f"Segment point-count sum  = "
+        f"{point_count_sum:,}"
+    )
+
+    print(
+        f"Output Parquet files     = "
+        f"{len(output_files):,}"
+    )
+
+    print(
+        f"Schema consistent        = "
+        f"{schema_consistent}"
+    )
+
+    print(
+        f"Metadata consistent      = "
+        f"{metadata_consistent}"
+    )
+
+    print(
+        f"Segment statistics      = "
+        f"{segment_statistics_path}"
+    )
+
+    print(
+        f"Output                   = "
+        f"{output_dir}"
+    )
+
+    return summary
