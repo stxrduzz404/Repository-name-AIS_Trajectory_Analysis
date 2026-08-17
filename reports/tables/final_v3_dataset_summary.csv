@@ -1,0 +1,8 @@
+metric,value,unit
+Raw NOAA AIS rows,7241776,rows
+Candidate MMSI,9736,vessels
+Cleaned AIS rows,7049999,rows
+Research vessels,9688,vessels
+Research trajectory rows,7022412,rows
+Trajectory segments,20981,segments
+Model-eligible segments,13035,segments

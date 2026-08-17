@@ -1,0 +1,9 @@
+parameter,value
+Final model,Dynamic Behavior Anomaly Detection V3
+Model features,13
+Final LOF neighbors,100
+Model-eligible segments,13035
+Sensitivity analysis,"k=35,100,200"
+Blind review cases,60
+Review source,AI-assisted blinded review
+Human confirmed,False
