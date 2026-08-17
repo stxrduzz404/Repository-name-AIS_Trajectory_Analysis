@@ -1,0 +1,59 @@
+{
+  "review_method": "AI-assisted blinded dynamic review",
+  "human_confirmed": false,
+  "total_cases": 60,
+  "group_size": 20,
+  "overall_behavior": {
+    "NORMAL": 32,
+    "IRREGULAR": 19,
+    "PLAUSIBLE": 9
+  },
+  "overall_data_quality": {
+    "ARTIFACT": 33,
+    "CLEAN": 27
+  },
+  "group_summary": [
+    {
+      "review_group": "TOP",
+      "cases": 20,
+      "irregular_count": 14,
+      "irregular_pct": 70.0,
+      "plausible_count": 5,
+      "plausible_pct": 25.0,
+      "normal_count": 1,
+      "normal_pct": 5.0,
+      "clean_count": 18,
+      "clean_pct": 90.0,
+      "artifact_count": 2,
+      "artifact_pct": 10.0
+    },
+    {
+      "review_group": "MIDDLE",
+      "cases": 20,
+      "irregular_count": 5,
+      "irregular_pct": 25.0,
+      "plausible_count": 4,
+      "plausible_pct": 20.0,
+      "normal_count": 11,
+      "normal_pct": 55.00000000000001,
+      "clean_count": 9,
+      "clean_pct": 45.0,
+      "artifact_count": 11,
+      "artifact_pct": 55.00000000000001
+    },
+    {
+      "review_group": "BOTTOM",
+      "cases": 20,
+      "irregular_count": 0,
+      "irregular_pct": 0.0,
+      "plausible_count": 0,
+      "plausible_pct": 0.0,
+      "normal_count": 20,
+      "normal_pct": 100.0,
+      "clean_count": 0,
+      "clean_pct": 0.0,
+      "artifact_count": 20,
+      "artifact_pct": 100.0
+    }
+  ]
+}

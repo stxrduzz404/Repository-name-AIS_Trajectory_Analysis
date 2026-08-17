@@ -1,0 +1,4 @@
+review_group,cases,irregular_count,irregular_pct,plausible_count,plausible_pct,normal_count,normal_pct,clean_count,clean_pct,artifact_count,artifact_pct
+TOP,20,14,70.0,5,25.0,1,5.0,18,90.0,2,10.0
+MIDDLE,20,5,25.0,4,20.0,11,55.00000000000001,9,45.0,11,55.00000000000001
+BOTTOM,20,0,0.0,0,0.0,20,100.0,0,0.0,20,100.0
