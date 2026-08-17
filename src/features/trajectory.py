@@ -2263,3 +2263,425 @@ def segment_research_trajectories_v1(
     )
 
     return summary
+def build_model_eligible_segment_dataset_v1(
+    input_dir: str | Path,
+    segment_statistics_path: str | Path,
+    output_dir: str | Path,
+    eligible_statistics_path: str | Path,
+    excluded_statistics_path: str | Path,
+    min_points: int = 20,
+) -> dict:
+    """
+    Build the model-eligible trajectory segment dataset v1.
+
+    Rule:
+    - Keep trajectory segments with at least min_points AIS points.
+
+    No filtering is performed on movement distance, duration,
+    stationary behavior, vessel class, or navigation behavior.
+    """
+
+    input_dir = Path(input_dir)
+    segment_statistics_path = Path(
+        segment_statistics_path
+    )
+    output_dir = Path(output_dir)
+    eligible_statistics_path = Path(
+        eligible_statistics_path
+    )
+    excluded_statistics_path = Path(
+        excluded_statistics_path
+    )
+
+    if min_points < 2:
+        raise ValueError(
+            "min_points must be at least 2."
+        )
+
+    if not input_dir.exists():
+        raise FileNotFoundError(
+            f"Input directory does not exist: "
+            f"{input_dir}"
+        )
+
+    if not segment_statistics_path.exists():
+        raise FileNotFoundError(
+            f"Segment statistics not found: "
+            f"{segment_statistics_path}"
+        )
+
+    input_files = sorted(
+        input_dir.glob("part-*.parquet")
+    )
+
+    if not input_files:
+        raise FileNotFoundError(
+            "No part-*.parquet files found."
+        )
+
+    output_dir.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    existing_files = list(
+        output_dir.glob("part-*.parquet")
+    )
+
+    if existing_files:
+        raise FileExistsError(
+            f"Output directory already contains "
+            f"{len(existing_files)} Parquet files."
+        )
+
+    # --------------------------------------------------
+    # 1. Select eligible segments
+    # --------------------------------------------------
+
+    segment_stats = pd.read_csv(
+        segment_statistics_path
+    )
+
+    required_columns = {
+        "segment_id",
+        "mmsi",
+        "segment_point_count",
+        "transceiver_class",
+    }
+
+    missing_columns = (
+        required_columns
+        - set(segment_stats.columns)
+    )
+
+    if missing_columns:
+        raise ValueError(
+            "Segment statistics missing columns: "
+            f"{sorted(missing_columns)}"
+        )
+
+    segment_stats[
+        "model_eligible_v1"
+    ] = (
+        segment_stats[
+            "segment_point_count"
+        ]
+        >= min_points
+    )
+
+    eligible_stats = (
+        segment_stats.loc[
+            segment_stats[
+                "model_eligible_v1"
+            ]
+        ]
+        .copy()
+    )
+
+    excluded_stats = (
+        segment_stats.loc[
+            ~segment_stats[
+                "model_eligible_v1"
+            ]
+        ]
+        .copy()
+    )
+
+    eligible_segment_ids = set(
+        eligible_stats[
+            "segment_id"
+        ].astype(str)
+    )
+
+    eligible_statistics_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    excluded_statistics_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    eligible_stats.to_csv(
+        eligible_statistics_path,
+        index=False,
+    )
+
+    excluded_stats.to_csv(
+        excluded_statistics_path,
+        index=False,
+    )
+
+    # --------------------------------------------------
+    # 2. Filter full segmented point dataset
+    # --------------------------------------------------
+
+    total_input_rows = 0
+    total_output_rows = 0
+
+    input_mmsi = set()
+    output_mmsi = set()
+
+    output_segment_ids = set()
+
+    print(
+        "=== MODEL-ELIGIBLE SEGMENT DATASET V1 ==="
+    )
+
+    print(
+        f"Minimum points     = {min_points:,}"
+    )
+
+    print(
+        f"Input segments     = "
+        f"{len(segment_stats):,}"
+    )
+
+    print(
+        f"Eligible segments  = "
+        f"{len(eligible_stats):,}"
+    )
+
+    print(
+        f"Excluded segments  = "
+        f"{len(excluded_stats):,}"
+    )
+
+    print()
+
+    for file_number, input_file in enumerate(
+        input_files,
+        start=1,
+    ):
+        df = pd.read_parquet(
+            input_file
+        )
+
+        if "segment_id" not in df.columns:
+            raise ValueError(
+                f"{input_file.name} does not "
+                f"contain segment_id."
+            )
+
+        total_input_rows += len(df)
+
+        input_mmsi.update(
+            df["mmsi"]
+            .dropna()
+            .astype("int64")
+            .unique()
+            .tolist()
+        )
+
+        kept = (
+            df.loc[
+                df["segment_id"]
+                .astype(str)
+                .isin(
+                    eligible_segment_ids
+                )
+            ]
+            .copy()
+        )
+
+        total_output_rows += len(
+            kept
+        )
+
+        output_mmsi.update(
+            kept["mmsi"]
+            .dropna()
+            .astype("int64")
+            .unique()
+            .tolist()
+        )
+
+        output_segment_ids.update(
+            kept["segment_id"]
+            .astype(str)
+            .unique()
+            .tolist()
+        )
+
+        output_path = (
+            output_dir
+            / input_file.name
+        )
+
+        kept.to_parquet(
+            output_path,
+            index=False,
+            engine="pyarrow",
+            compression="snappy",
+        )
+
+        print(
+            f"Part "
+            f"{file_number:02d}/"
+            f"{len(input_files):02d} | "
+            f"input = {len(df):,} | "
+            f"kept = {len(kept):,}"
+        )
+
+        del df
+        del kept
+
+    # --------------------------------------------------
+    # 3. Integrity checks
+    # --------------------------------------------------
+
+    if (
+        output_segment_ids
+        != eligible_segment_ids
+    ):
+        missing = (
+            eligible_segment_ids
+            - output_segment_ids
+        )
+
+        raise RuntimeError(
+            "Eligible segment IDs missing "
+            "from output. "
+            f"Missing: {len(missing)}"
+        )
+
+    expected_output_rows = int(
+        eligible_stats[
+            "segment_point_count"
+        ].sum()
+    )
+
+    if (
+        total_output_rows
+        != expected_output_rows
+    ):
+        raise RuntimeError(
+            "Model-eligible row accounting "
+            "failed."
+        )
+
+    output_files = sorted(
+        output_dir.glob(
+            "part-*.parquet"
+        )
+    )
+
+    parquet_files = [
+        pq.ParquetFile(file)
+        for file in output_files
+    ]
+
+    metadata_rows = sum(
+        file.metadata.num_rows
+        for file in parquet_files
+    )
+
+    schemas = [
+        file.schema_arrow
+        for file in parquet_files
+    ]
+
+    schema_consistent = all(
+        schema == schemas[0]
+        for schema in schemas
+    )
+
+    metadata_consistent = (
+        metadata_rows
+        == total_output_rows
+    )
+
+    if not schema_consistent:
+        raise RuntimeError(
+            "Model dataset schema "
+            "is inconsistent."
+        )
+
+    if not metadata_consistent:
+        raise RuntimeError(
+            "Model dataset metadata "
+            "row count is inconsistent."
+        )
+
+    # --------------------------------------------------
+    # 4. Report
+    # --------------------------------------------------
+
+    print()
+
+    print(
+        "=== MODEL-ELIGIBLE DATASET V1 COMPLETE ==="
+    )
+
+    print(
+        f"Input rows             = "
+        f"{total_input_rows:,}"
+    )
+
+    print(
+        f"Output rows            = "
+        f"{total_output_rows:,}"
+    )
+
+    print(
+        f"Rows excluded          = "
+        f"{total_input_rows-total_output_rows:,}"
+    )
+
+    print(
+        f"Input segments         = "
+        f"{len(segment_stats):,}"
+    )
+
+    print(
+        f"Eligible segments      = "
+        f"{len(eligible_stats):,}"
+    )
+
+    print(
+        f"Excluded segments      = "
+        f"{len(excluded_stats):,}"
+    )
+
+    print(
+        f"Output MMSI            = "
+        f"{len(output_mmsi):,}"
+    )
+
+    print(
+        f"Output Parquet files   = "
+        f"{len(output_files):,}"
+    )
+
+    print(
+        f"Schema consistent      = "
+        f"{schema_consistent}"
+    )
+
+    print(
+        f"Metadata consistent    = "
+        f"{metadata_consistent}"
+    )
+
+    print(
+        f"Output                 = "
+        f"{output_dir}"
+    )
+
+    return {
+        "input_rows": total_input_rows,
+        "output_rows": total_output_rows,
+        "input_segments": len(
+            segment_stats
+        ),
+        "eligible_segments": len(
+            eligible_stats
+        ),
+        "excluded_segments": len(
+            excluded_stats
+        ),
+        "output_mmsi": len(
+            output_mmsi
+        ),
+    }
